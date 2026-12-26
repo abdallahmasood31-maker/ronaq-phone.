@@ -218,7 +218,9 @@ function entryDetail(eid){const e=entry(eid);if(!e)fail('غير موجود',404)
   else if(['receipt','payment','transfer'].includes(e.doc_type)&&ls.length===2){const dr=ls.find(l=>l.debit>0),cr=ls.find(l=>l.credit>0);out.amount=M(dr.debit);
     if(e.doc_type==='transfer'){out.from_id=cr.account_id;out.to_id=dr.account_id}else if(e.doc_type==='receipt'){out.cashbox_id=dr.account_id;out.account_id=cr.account_id}else{out.cashbox_id=cr.account_id;out.account_id=dr.account_id}}
   return out}
-const entriesList=()=>[...S.journal_entries.values()].sort((a,b)=>b.id-a.id).slice(0,50).map(e=>({id:e.id,doc_no:e.doc_no,entry_date:e.entry_date,doc_type:e.doc_type,description:e.description,status:e.status,amount:M(linesOf(e.id).reduce((s,l)=>s+l.debit,0))}));
+function entriesList(q){const t=(q&&q.type)||null,lim=Math.min(Math.max(+(q&&q.limit)||50,1),200),isV=['receipt','payment','transfer'].includes(t);
+  return [...S.journal_entries.values()].filter(x=>!t||x.doc_type===t).sort((a,b)=>b.id-a.id).slice(0,lim).map(x=>{const ls=linesOf(x.id),o={id:x.id,doc_no:x.doc_no,entry_date:x.entry_date,doc_type:x.doc_type,description:x.description,status:x.status,amount:M(ls.reduce((s,l)=>s+l.debit,0))};
+    if(isV){const dr=ls.find(l=>l.debit>0),cr=ls.find(l=>l.credit>0),dn=dr?acc(dr.account_id).name:null,cn=cr?acc(cr.account_id).name:null;o.a_name=t==='payment'?dn:cn;o.b_name=t==='payment'?cn:dn}return o})}
 function invoicesList(kind){return [...S.invoices.values()].filter(i=>i.kind===kind).sort((a,b)=>b.entry_id-a.entry_id).slice(0,50).map(i=>{const e=entry(i.entry_id);return {id:e.id,doc_no:e.doc_no,entry_date:e.entry_date,status:e.status,total:M(i.total),paid:M(i.paid),party:acc(i.party_id).name}})}
 
 /* الطلبات */
@@ -500,10 +502,18 @@ function result(c,ok,t){const r=c.querySelector('#r');r.style.color=ok?'var(--ok
 async function voucher(kind,editId){await loadAccts();const det=editId?await api('entries/'+editId):null;if(det)kind=det.doc_type;const boxes=accts.filter(a=>a.kind==='cashbox'),others=accts.filter(a=>a.kind!=='cashbox'&&a.type!='equity'&&!['1201','1202','2101'].includes(a.code));
   const T={receipt:['سند قبض','الحساب المقبوض منه'],payment:['سند صرف','الحساب المدفوع له'],transfer:['تحويل بين الصناديق','']}[kind];
   const c=$(`<div class="card"><b>${det?'تعديل ':''}${T[0]}${det?' '+esc(det.doc_no):''}</b><label>${kind==='transfer'?'من صندوق':'الصندوق'}</label><select id="a">${opt(boxes)}</select><label>${kind==='transfer'?'إلى صندوق':T[1]}</label><select id="b">${kind==='transfer'?opt(boxes):grp(others,kind)}</select><label>المبلغ</label><input id="amt" type="number" inputmode="decimal" min="0.01" step="0.01"><label>التاريخ</label><input type="date" id="dt"><label>ملاحظة</label><input id="n"><button class="btn" id="ok">حفظ</button><div class="msg" id="r"></div></div>`);
-  shell(c,[['receipt','قبض'],['payment','صرف'],['transfer','تحويل']]);c.querySelector('#dt').value=det?det.date:today();
+  shell(c,[['receipt','القبض'],['payment','الصرف'],['transfer','التحويل']]);c.querySelector('#dt').value=det?det.date:today();
   if(det){const g=x=>c.querySelector(x);g('#a').value=kind==='transfer'?det.from_id:det.cashbox_id;g('#b').value=kind==='transfer'?det.to_id:det.account_id;g('#amt').value=+det.amount;g('#n').value=det.note||''}
   c.querySelector('#ok').onclick=async()=>{result(c,0,'');try{const A=+c.querySelector('#a').value,B=+c.querySelector('#b').value,amount=c.querySelector('#amt').value,note=c.querySelector('#n').value;
-    const date=c.querySelector('#dt').value,body=kind==='transfer'?{from_id:A,to_id:B,amount,note,date}:{cashbox_id:A,account_id:B,amount,note,date};const x=await api(editId?'voucher/'+editId:kind,{method:editId?'PUT':'POST',body});result(c,1,'تم الحفظ: '+x.doc_no);c.querySelector('#amt').value='';if(editId){flash='تم تعديل '+x.doc_no;view=null;render()}}catch(e){if(e)result(c,0,e.message)}}}
+    const date=c.querySelector('#dt').value,body=kind==='transfer'?{from_id:A,to_id:B,amount,note,date}:{cashbox_id:A,account_id:B,amount,note,date};const x=await api(editId?'voucher/'+editId:kind,{method:editId?'PUT':'POST',body});flash=(editId?'تم تعديل ':'تم الحفظ: ')+x.doc_no;view=null;render()}catch(e){if(e)result(c,0,e.message)}}
+  await voucherList(kind,editId,c)}
+const VT={receipt:'سندات القبض',payment:'سندات الصرف',transfer:'سندات التحويل'};
+const vtxt=(k,e)=>k=='receipt'?`من ${e.a_name} ← إلى صندوق ${e.b_name}`:k=='payment'?`من صندوق ${e.b_name} ← إلى ${e.a_name}`:`من ${e.a_name} ← إلى ${e.b_name}`;
+async function voucherList(kind,editId,form){
+  if(editId){const b=$('<button class="mini" style="margin-top:10px">إلغاء التعديل</button>');b.onclick=()=>{view=null;render()};form.append(b);return}
+  const L=await api('entries?type='+kind+'&limit=40');
+  const el=$(`<div><b style="display:block;margin:6px 0">${VT[kind]} السابقة</b>${L.map(e=>`<div class="card"><div class="box" style="border:0"><b>${esc(e.doc_no)}</b><span class="tag ${e.status}">${tagTxt(e.status,e.doc_type)}</span></div><div>${esc(e.entry_date)} · <b>${fmt(e.amount)}</b></div><div>${esc(vtxt(kind,e))}</div>${e.description?`<small>${esc(e.description)}</small>`:''}${(e.status=='posted'||e.status=='edited')?`<div style="margin-top:6px"><button class="mini" data-e="${e.id}" data-k="${kind}">تعديل</button> <button class="link" data-c="${e.id}">إلغاء</button></div>`:''}</div>`).join('')||'<div class="card">لا توجد سندات بعد</div>'}</div>`);
+  document.getElementById('m').append(el);cancelBtns(el)}
 const SEGS=[['sale','فاتورة بيع'],['sale_return','مرتجع'],['list','الفواتير']],SEGP=[['purchase','فاتورة شراء'],['purchase_return','مرتجع'],['orders','الطلبات'],['list','الفواتير']];
 const PICK={purchase:['reserved','الطلبات المحجوزة'],sale:['purchased','الطلبات المشتراة'],sale_return:['sold','الطلبات المباعة'],purchase_return:['purchased','الطلبات المشتراة']};
 const OST={reserved:'محجوز',purchased:'مشترى',sold:'مباع',cancelled:'ملغى'};const unit=(t,q)=>t!=null&&+q?+(t/q).toFixed(2):'';
